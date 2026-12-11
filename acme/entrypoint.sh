@@ -46,4 +46,12 @@ for domain in $DOMAINS; do
 done
 
 log "startup issuance complete; entering renew daemon (crond)"
+# Run cron in the foreground as PID 1. The base image (neilpang/acme.sh:latest)
+# has shipped different cron implementations over time and their flags are not
+# compatible: BusyBox crond takes -f and rejects -n ("unrecognized option: n"),
+# which exits immediately and puts the container in a restart loop; cronie
+# takes -n. Pick by what is actually installed.
+if crond --help 2>&1 | grep -qi busybox; then
+  exec crond -f -d 8
+fi
 exec crond -n -s -m off
