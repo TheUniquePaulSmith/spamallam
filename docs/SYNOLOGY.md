@@ -17,7 +17,7 @@ fall inside `mynetworks` and turn `permit_mynetworks` into an open relay).
 | Port | Owner | Reachable at | Purpose |
 |---|---|---|---|
 | 2525 | spamallam-postfix | `POSTFIX_MACVLAN_IP` (WAN :25 forwarded here) | inbound SMTP |
-| 2587 | spamallam-postfix | `POSTFIX_MACVLAN_IP` (WAN :587 forwarded here, optional) | inbound STARTTLS-enforced |
+| 2587 | spamallam-postfix | `POSTFIX_MACVLAN_IP` (only if `ENABLE_STARTTLS_PORT=true`; do **not** forward WAN :587 here) | optional unauthenticated inbound, STARTTLS-enforced |
 | 2526 (example) | MailPlus | NAS LAN IP | internal delivery port (`MAILSERVER_PORT`) |
 | 8443 | spamallam admin UI | docker host, loopback/LAN only | admin UI |
 | 11334 | rspamd web UI | docker host, loopback/LAN only | rspamd controller |

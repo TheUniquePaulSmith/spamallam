@@ -84,8 +84,14 @@ than the code delivers:
 - `reject_unauth_pipelining`, FQDN + resolvable HELO required, strict RFC821
   envelopes, VRFY disabled, junk-command limit (default 50), per-client
   connection count/rate caps, message size cap.
-- No SASL/submission anywhere: the :2587 listener enforces STARTTLS but is
-  still receive-only. Outbound mail is not this system's job.
+- No SASL/submission anywhere. Outbound mail is not this system's job. The
+  optional :2587 listener (`ENABLE_STARTTLS_PORT`, **off by default**)
+  enforces STARTTLS but is otherwise an unauthenticated copy of the :25 MX
+  path. Never expose it as WAN :587: that port means authenticated submission
+  (RFC 6409), and an unauthenticated listener there is reported by scanners and
+  pentests as "unauthenticated submission accepted". If your users need
+  submission, it belongs on your mail server (e.g. MailPlus) with SMTP AUTH,
+  not on this gateway.
 - Unknown recipients are rejected at SMTP time (`domain`/`list`/`verify`
   modes); DROP verdicts are silent discards; `notify_classes` is empty and
   bounce lifetime short — no backscatter.
