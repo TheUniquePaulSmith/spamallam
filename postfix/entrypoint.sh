@@ -120,9 +120,10 @@ pick_certs() {
 pick_certs
 
 # ---------------------------------------------------------------------------
-# Optional STARTTLS-enforced listener on :2587
+# Optional STARTTLS-enforced listener on :2587 (default OFF -- unauthenticated,
+# receive-only; must never be presented as WAN :587, see .env.example)
 # ---------------------------------------------------------------------------
-if [ "${ENABLE_STARTTLS_PORT:-true}" = "true" ]; then
+if [ "${ENABLE_STARTTLS_PORT:-false}" = "true" ]; then
   # Double-quoted on purpose: envsubst does not recurse into the values it
   # substitutes, so ${POSTFIX_MACVLAN_IP}/${FILTER_SPAMALLAM_IP} have to be
   # expanded by the shell here or they reach master.cf as literal text and

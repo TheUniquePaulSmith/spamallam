@@ -78,7 +78,7 @@ docker compose up -d --build
 Then:
 
 1. **Forward WAN :25 → `POSTFIX_MACVLAN_IP`:2525** at your gateway (UniFi: see
-   [docs/UNIFI.md](docs/UNIFI.md)). Optionally :587 → :2587. postfix is reached
+   [docs/UNIFI.md](docs/UNIFI.md)). Do not forward :587. postfix is reached
    directly on its own macvlan LAN IP, not the docker host — see
    `MACVLAN_*`/`POSTFIX_MACVLAN_IP` in `.env.example`.
 2. **Enroll the first admin**: `docker logs spamallam-app` prints a one-time

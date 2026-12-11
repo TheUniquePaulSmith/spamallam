@@ -59,7 +59,7 @@ nothing — don't.
 | Flow | Destination | Port | Firewallable | Notes |
 |---|---|---|---|---|
 | Inbound SMTP | `POSTFIX_MACVLAN_IP` | 2525 | **Yes** | WAN :25 forwarded here |
-| Inbound submission | `POSTFIX_MACVLAN_IP` | 2587 | **Yes** | WAN :587, optional; STARTTLS enforced |
+| Optional alt inbound | `POSTFIX_MACVLAN_IP` | 2587 | **Yes** | Off by default (`ENABLE_STARTTLS_PORT`); unauthenticated MX copy — **never forward WAN :587 to it** |
 
 Nothing else should ever be forwarded from WAN. In particular **never** forward
 10025, 10026, 8443 or 11334.
@@ -119,7 +119,7 @@ the rspamd controller, whose password would cross your LAN in cleartext.
 
 Port-forwards are in [UNIFI.md](UNIFI.md). These are the denies.
 
-1. **Allow WAN → `POSTFIX_MACVLAN_IP` on 2525 (and 2587) only.** Explicitly deny
+1. **Allow WAN → `POSTFIX_MACVLAN_IP` on 2525 only.** Explicitly deny
    everything else to that address. It is a real LAN device with a real IP;
    without this, any future forward you add to that host is reachable.
 2. **Deny LAN → `POSTFIX_MACVLAN_IP` except from your admin workstation.**
@@ -156,8 +156,8 @@ Then confirm the listeners are bound where they should be:
 docker exec spamallam-postfix ss -lnt
 ```
 
-Expect 10025 on `FILTER_POSTFIX_IP` **only**, and 2525/2587 on
-`POSTFIX_MACVLAN_IP` **only**. And confirm the trust boundary:
+Expect 10025 on `FILTER_POSTFIX_IP` **only**, and 2525 (plus 2587 only if you
+enabled it) on `POSTFIX_MACVLAN_IP` **only**. And confirm the trust boundary:
 
 ```bash
 docker exec spamallam-postfix postconf mynetworks
@@ -165,7 +165,7 @@ docker exec spamallam-postfix postconf mynetworks
 
 Expect `127.0.0.0/8 [::1]/128 172.28.1.3/32` — a single host, not a subnet.
 
-Finally, from outside, confirm only the mail ports answer:
+Finally, from outside, confirm only :25 answers (587 should be closed):
 
 ```bash
 nmap -Pn -p 25,587,2525,2587,8443,10025,10026,11334 <your-wan-ip>

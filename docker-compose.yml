@@ -17,7 +17,7 @@
 # enforce the parts Docker cannot.
 #
 # Configure your gateway (e.g. UniFi) to forward WAN :25 -> ${POSTFIX_MACVLAN_IP}:2525
-# (and WAN :587 -> ${POSTFIX_MACVLAN_IP}:2587 if enabled) — NOT at the docker host.
+# — NOT at the docker host. Do not forward WAN :587 (see ENABLE_STARTTLS_PORT).
 #
 # All tunables live in .env — see .env.example for documentation of every knob.
 
@@ -119,7 +119,7 @@ services:
       filternet:
         ipv4_address: ${FILTER_POSTFIX_IP:-172.28.1.2}
       delivernet: {}
-    # No `ports:` — postfix listens on :2525/:2587 (postfix/templates/master.cf.tmpl)
+    # No `ports:` — postfix listens on :2525 (and :2587 if enabled) (postfix/templates/master.cf.tmpl)
     # directly on POSTFIX_MACVLAN_IP; nothing to publish/NAT via the docker host.
     #
     # Required: the external (non-container) forwarding target for postfix's
@@ -147,7 +147,7 @@ services:
       MACVLAN_GATEWAY: ${MACVLAN_GATEWAY:?set MACVLAN_GATEWAY in .env}
       RECIPIENT_VALIDATION: ${RECIPIENT_VALIDATION:-domain}
       RELAY_RECIPIENTS: ${RELAY_RECIPIENTS:-}
-      ENABLE_STARTTLS_PORT: ${ENABLE_STARTTLS_PORT:-true}
+      ENABLE_STARTTLS_PORT: ${ENABLE_STARTTLS_PORT:-false}
       MESSAGE_SIZE_LIMIT: ${MESSAGE_SIZE_LIMIT:-26214400}
       JUNK_COMMAND_LIMIT: ${JUNK_COMMAND_LIMIT:-50}
       SMTPD_CLIENT_CONNECTION_COUNT_LIMIT: ${SMTPD_CLIENT_CONNECTION_COUNT_LIMIT:-10}

@@ -11,7 +11,10 @@ UniFi Network → Settings → **Port Forwarding**:
 | Name | WAN port | Forward IP | Forward port |
 |---|---|---|---|
 | smtp-inbound | 25 | `POSTFIX_MACVLAN_IP` (from `.env`) | 2525 |
-| smtp-starttls (optional) | 587 | `POSTFIX_MACVLAN_IP` | 2587 |
+
+Do **not** forward WAN :587 to postfix. :587 is the authenticated-submission
+port by convention, and SpamAllam's optional :2587 listener has no AUTH — it
+would be reported as an unauthenticated submission service.
 
 Forward to postfix's own macvlan address, **not** the docker host / NAS IP.
 postfix is dual-homed onto a dedicated mail LAN (`mailwan` in
