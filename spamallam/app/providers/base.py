@@ -12,6 +12,31 @@ import ssl
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Protocol
 
+import httpx
+
+
+def raise_for_api_status(resp: httpx.Response) -> None:
+    """Like ``resp.raise_for_status()``, but the exception message carries the
+    provider's own explanation from the response body. httpx's default message
+    is only "400 Bad Request for url ..." -- which hides exactly the detail
+    (unsupported parameter, bad schema, model not found) needed to fix it."""
+    if resp.is_success:
+        return
+    detail = ""
+    try:
+        err = resp.json().get("error")
+        if isinstance(err, dict):
+            detail = ": ".join(str(v) for v in (err.get("type"), err.get("message")) if v)
+        elif err:
+            detail = str(err)
+    except Exception:  # noqa: BLE001 -- non-JSON error page
+        pass
+    detail = (detail or resp.text or "").strip()[:600]
+    raise httpx.HTTPStatusError(
+        f"HTTP {resp.status_code} from {resp.request.url}" + (f" -- {detail}" if detail else ""),
+        request=resp.request, response=resp,
+    )
+
 
 @dataclass
 class ProviderSettings:
@@ -20,7 +45,7 @@ class ProviderSettings:
     api_key: str = ""
     base_url: str = ""
     timeout_seconds: float = 60.0
-    max_tokens: int = 1024
+    max_tokens: int | None = None   # None = send no cap (where the API allows it)
     ssl_context: ssl.SSLContext | None = None   # custom provider mTLS
 
 
@@ -121,7 +146,11 @@ class BaseProvider(abc.ABC):
         max_iterations: int = 8,
         log_prompts: bool = True,
         verdict_tool: dict[str, Any] | None = None,
+        wrap_tool_result: Callable[[str], str] | None = None,
     ) -> str:
+        """``wrap_tool_result`` marks real tool output (attacker-influenced: DNS
+        names, registry text, search snippets) as untrusted data before the
+        model sees it. Gateway-authored replies (the nudge below) stay bare."""
         tools = [*tools, verdict_tool or VERDICT_TOOL]
         messages = self._initial_messages(system, user)
         recorder.event(
@@ -159,7 +188,10 @@ class BaseProvider(abc.ABC):
                 except Exception as exc:  # noqa: BLE001 — surface tool errors to the model
                     result = {"error": f"{type(exc).__name__}: {exc}"}
                 recorder.event("tool_call", tool=call.name, arguments=call.arguments, result=result)
-                results.append((call, json.dumps(result, ensure_ascii=False, default=str)))
+                result_text = json.dumps(result, ensure_ascii=False, default=str)
+                if wrap_tool_result:
+                    result_text = wrap_tool_result(result_text)
+                results.append((call, result_text))
 
             if verdict_call:
                 # Premature: submit_verdict was bundled with other tool calls in the

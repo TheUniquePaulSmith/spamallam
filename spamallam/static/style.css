@@ -98,3 +98,13 @@ button.busy { cursor: progress; opacity: .85; }
 .qtn-actions { display: flex; gap: 1.2rem; flex-wrap: wrap; align-items: flex-start;
   margin-top: .6rem; padding-top: .6rem; border-top: 1px solid var(--line); }
 .qtn-actions .inline-form { margin: 0; }
+
+/* ---- LLM providers list / edit ---- */
+a.button { display: inline-block; background: var(--line); color: var(--text); border-radius: 6px;
+  padding: .45rem .8rem; text-decoration: none; }
+a.button.primary { background: var(--accent); color: #0b0e13; font-weight: 600; }
+.badge.muted { background: var(--line); color: var(--text); }
+.inline-form form { display: flex; gap: .3rem; margin: 0; }
+details#provider-advanced { margin: 1rem 0; }
+details#provider-advanced summary { cursor: pointer; font-weight: 600; }
+button:disabled { opacity: .4; cursor: default; }

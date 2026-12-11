@@ -43,6 +43,16 @@ and a retry may succeed with full scanning.
 The LLM provider errored, timed out, or the tool loop did not converge. Only
 counted when AI analysis is enabled. rspamd's own scoring still ran.
 
+With several providers configured (Settings → LLM providers), this control
+only counts as failed once **every** provider that could be tried has failed:
+in *failover* mode the next provider in the list takes over, and in *share the
+load* mode the other providers are the fallback for the one that was chosen.
+The per-message analysis timeout is one overall budget, divided between the
+providers that may be tried — a provider that hangs gets its share, not all of
+it — so keep that timeout comfortably above what one provider normally needs
+multiplied by the number of enabled providers. The trace log records each
+failed attempt (`ai_provider_failed`) and which provider gave the verdict.
+
 ### rspamd unavailable
 rspamd could not be reached. **This also means the antivirus behind it did not
 run**, so both `rspamd` and `antivirus` are counted as failed — one root cause,

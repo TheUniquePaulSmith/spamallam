@@ -257,10 +257,23 @@ to render incorrectly.
   the message being analyzed** — so an injected instruction cannot aim a
   firewall block at a third party. It caps CIDR rollup at /24, defaults to
   suggest-only, and audit-logs every attempt including refusals.
-- **Prompt injection**: the message body is data inside a clearly delimited
-  JSON block; tools return structured JSON; the model cannot cause actions
-  beyond the enabled tools, and the block tool's guardrails are enforced in
-  code, not in the prompt.
+- **Prompt injection**: the message is data inside a JSON block, and that block
+  — plus every tool result, since rDNS names, registry records, search snippets
+  and page text are attacker-writable too — is wrapped in
+  `<<<UNTRUSTED_<KIND> <nonce>>>>` / `<<<END_UNTRUSTED_<KIND> <nonce>>>>` markers
+  (`app/ai/untrusted.py`). The nonce is 128 random bits generated per message
+  *after* it is received. It is deliberately **not** a hash of the message: the
+  sender wrote the message and could compute any hash of it, then embed a
+  matching END marker followed by forged instructions. Any occurrence of the
+  nonce inside the data is removed before wrapping. Markers exist only in the
+  prompt, never in delivered mail.
+  The rule telling the model how to treat marked data is appended to the system
+  prompt **in code**, so an admin-customized prompt cannot lose it. A pattern
+  scan also reports injection-style phrasing (forged markers, "ignore previous
+  instructions", text addressed to an AI, chat-role impersonation) to the model
+  as `injection_indicators` — a signal to weigh, not a verdict.
+  The model cannot cause actions beyond the enabled tools, and the block tool's
+  guardrails are enforced in code, not in the prompt.
   *Stated honestly:* this bounds what the model can do, not what it can be
   persuaded to decide. A well-formed, permitted tool call chosen for the
   attacker's reasons still executes. The defence is that every consequential

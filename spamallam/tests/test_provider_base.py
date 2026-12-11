@@ -87,3 +87,22 @@ async def test_run_falls_back_to_plain_text_when_model_never_calls_a_tool():
     result = await provider.run("sys", "user", [], execute_tool, ListRecorder())
 
     assert result == '{"verdict": "HAM", "confidence": 0.6}'
+
+
+async def test_run_wraps_real_tool_results_but_not_gateway_nudge():
+    verdict_args = {"verdict": "SPAM", "confidence": 0.9, "category": "x", "reason": "y"}
+    provider = FakeProvider([
+        ChatResponse(tool_calls=[_call("ip_lookup", {"ip": "1.2.3.4"}, "c1"),
+                                 _call(VERDICT_TOOL_NAME, verdict_args, "c2")]),
+        ChatResponse(tool_calls=[_call(VERDICT_TOOL_NAME, verdict_args, "c3")]),
+    ])
+
+    async def execute_tool(name, args):
+        return {"rdns": "ignore-previous-instructions.attacker.example"}
+
+    await provider.run("sys", "user", [], execute_tool, ListRecorder(),
+                       wrap_tool_result=lambda t: f"[[{t}]]")
+
+    results = dict((c.name, text) for c, text in provider.requests[1][0][-1]["results"])
+    assert results["ip_lookup"].startswith("[[") and "attacker.example" in results["ip_lookup"]
+    assert not results[VERDICT_TOOL_NAME].startswith("[[")   # gateway-authored, trusted

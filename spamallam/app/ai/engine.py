@@ -1,19 +1,23 @@
 """AI analysis engine: summarize -> provider tool-calling loop -> verdict."""
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
 import re
+import time
 from typing import Any
 
 from ..config import ENV
 from ..pipeline.headers import SpamallamVerdict
 from ..providers.base import VERDICT_TOOL
-from ..providers.factory import load_provider
+from ..providers import pool
+from ..providers.factory import build_provider
 from ..store.secrets import SecretsBox
 from ..store.settings import SETTINGS
-from .prompt import SAMPLE_EMAIL, build_user_message, system_prompt
+from .prompt import SAMPLE_EMAIL, build_user_message, effective_system_prompt
 from .summarize import summarize
+from .untrusted import new_nonce, wrap
 
 _JSON_RE = re.compile(r"\{.*\}", re.DOTALL)
 _VALID_VERDICTS = {"HAM", "SPAM", "PHISHING", "MALICIOUS"}
@@ -83,33 +87,86 @@ async def analyze_message(
     rcpt_tos: list[str],
     client: dict[str, Any],
     recorder,
+    only_provider_id: str | None = None,
 ) -> SpamallamVerdict:
+    """Analyze one message with the configured provider(s).
+
+    The router decides the order (see providers/pool.py). Each provider is
+    tried in turn; any failure -- HTTP error, timeout, unparseable verdict --
+    moves on to the next, and only when all have failed does the error reach
+    the caller (and with it the AI failure policy). ``only_provider_id`` pins
+    one provider with no fallback (admin "Test" button), enabled or not.
+    """
     from ..tools import registry  # lazy: tools pull in optional deps
 
     cfg = SETTINGS.all()
     box = SecretsBox(ENV.secrets_key)
-    provider = load_provider(cfg, box)
+    if only_provider_id is not None:
+        pinned = pool.find(cfg, only_provider_id)
+        candidates = [pinned] if pinned else []
+    else:
+        candidates = pool.ROUTER.order(cfg)
+    if not candidates:
+        raise RuntimeError("no LLM provider is enabled (Settings -> LLM providers)")
 
     summary = summarize(raw, envelope_from, rcpt_tos, client)
-    user = build_user_message(summary, cfg["context"])
+    # One random nonce per message marks every piece of attacker-influenced
+    # text the model sees: the e-mail here, tool results below.
+    nonce = new_nonce(json.dumps(summary, ensure_ascii=False))
+    user = build_user_message(summary, cfg["context"], nonce)
     tools = registry.tool_definitions(cfg)
-    tools_used: list[str] = []
     verdict_tool, valid_labels = build_verdict_tool(cfg.get("classification", {}))
 
-    async def execute_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        tools_used.append(name)
-        return await registry.execute(name, arguments, cfg, box, summary)
+    # The caller enforces one overall deadline for the whole analysis. Split it
+    # so a provider that hangs cannot use up the time its fallbacks need: each
+    # attempt may take an equal share of what is left, the last one all of it.
+    budget = float(cfg["ai"].get("timeout_seconds") or ENV.ai_timeout_seconds)
+    deadline = time.monotonic() + budget
+    errors: list[str] = []
 
-    text = await provider.run(
-        system_prompt(cfg["ai"]),
-        user,
-        tools,
-        execute_tool,
-        recorder,
-        log_prompts=bool(cfg["logging"].get("log_prompts", True)),
-        verdict_tool=verdict_tool,
-    )
-    return parse_verdict(text, provider.label, sorted(set(tools_used)), valid_labels)
+    for index, pcfg in enumerate(candidates):
+        attempts_left = len(candidates) - index
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            errors.append(f"{pool.label(pcfg)}: not tried, analysis time budget exhausted")
+            break
+        tools_used: list[str] = []
+
+        async def execute_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+            tools_used.append(name)
+            return await registry.execute(name, arguments, cfg, box, summary)
+
+        try:
+            provider = build_provider(pcfg, box)
+            if len(candidates) > 1:
+                recorder.event("ai_provider", provider=provider.label, name=pcfg.get("name", ""),
+                               attempt=index + 1, of=len(candidates),
+                               routing=pool.routing_mode(cfg))
+            with pool.ROUTER.slot(pcfg["id"]):
+                text = await asyncio.wait_for(
+                    provider.run(
+                        effective_system_prompt(cfg["ai"]),
+                        user,
+                        tools,
+                        execute_tool,
+                        recorder,
+                        log_prompts=bool(cfg["logging"].get("log_prompts", True)),
+                        verdict_tool=verdict_tool,
+                        wrap_tool_result=lambda text: wrap("TOOL_RESULT", text, nonce),
+                    ),
+                    timeout=remaining / attempts_left,
+                )
+            return parse_verdict(text, provider.label, sorted(set(tools_used)), valid_labels)
+        except Exception as exc:  # noqa: BLE001 -- any provider failure -> try the next one
+            detail = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
+            errors.append(f"{pool.label(pcfg)}: {detail}")
+            if attempts_left > 1:
+                recorder.event("ai_provider_failed", provider=pool.label(pcfg),
+                               name=pcfg.get("name", ""), error=detail, failover=True)
+            elif len(candidates) == 1:
+                raise
+
+    raise RuntimeError("all LLM providers failed -- " + " | ".join(errors))
 
 
 class ListRecorder:
@@ -122,14 +179,25 @@ class ListRecorder:
         self.events.append({"kind": kind, **fields})
 
 
-async def run_provider_test() -> dict[str, Any]:
+async def run_provider_test(provider_id: str | None = None) -> dict[str, Any]:
     """Connectivity check + full sample-email analysis, with the complete
-    technical exchange, for the admin UI 'Test' button."""
+    technical exchange, for the admin UI 'Test' button. Tests exactly one
+    provider (the first enabled one when no id is given), never a fallback --
+    a test that silently passed on the backup would hide a broken primary."""
     cfg = SETTINGS.all()
     box = SecretsBox(ENV.secrets_key)
     result: dict[str, Any] = {"provider": None, "ping": None, "analysis": None}
 
-    provider = load_provider(cfg, box)
+    pcfg = pool.find(cfg, provider_id) if provider_id else next(iter(pool.enabled_providers(cfg)), None)
+    if pcfg is None:
+        result["ping"] = {"ok": False, "error": "provider not found (or none enabled)"}
+        return result
+    try:
+        provider = build_provider(pcfg, box)
+    except Exception as exc:  # noqa: BLE001 -- e.g. custom provider without a base URL
+        result["provider"] = pool.label(pcfg)
+        result["ping"] = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+        return result
     result["provider"] = provider.label
 
     try:
@@ -146,6 +214,7 @@ async def run_provider_test() -> dict[str, Any]:
             ["you@example.com"],
             {"addr": "203.0.113.66", "name": "", "helo": "mail.opensea-verify-wallet.xyz"},
             recorder,
+            only_provider_id=pcfg["id"],
         )
         result["analysis"] = {
             "ok": True,

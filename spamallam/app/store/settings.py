@@ -63,6 +63,18 @@ DEFAULTS: dict[str, Any] = {
         # not defer mail.
         "antivirus_fail_symbols": ["CLAM_VIRUS_FAIL"],
     },
+    # LLM providers, in priority order. Each entry has the shape of
+    # app.providers.pool.PROVIDER_DEFAULTS. Empty = an install that predates
+    # multiple providers: the legacy single "provider" block below is then used
+    # as a one-entry list (resolved on read; nothing is rewritten until the
+    # admin saves on the Provider page).
+    "providers": [],
+    "provider_routing": {
+        # failover   -> first enabled provider; the next only if it fails
+        # concurrent -> share the load across all enabled providers
+        "mode": "failover",
+    },
+    # LEGACY single-provider block. Read only while "providers" is empty.
     "provider": {
         # openai | anthropic | custom
         "type": "openai",

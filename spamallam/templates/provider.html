@@ -1,76 +1,72 @@
 {% extends "base.html" %}
-{% block title %}LLM provider{% endblock %}
+{% block title %}LLM providers{% endblock %}
 {% block content %}
-<h1>LLM provider</h1>
-<form method="post" action="/settings/provider" enctype="multipart/form-data" class="card">
-  <input type="hidden" name="csrf" value="{{ csrf }}">
-  <label>Provider
-    <select name="ptype" id="ptype">
-      <option value="openai" {{ 'selected' if provider.type == 'openai' }}>OpenAI</option>
-      <option value="anthropic" {{ 'selected' if provider.type == 'anthropic' }}>Claude (Anthropic)</option>
-      <option value="custom" {{ 'selected' if provider.type == 'custom' }}>Custom provider (OpenAI-compatible)</option>
-    </select></label>
-  <label>Model <input name="model" id="model-input" value="{{ provider.model }}" required
-      list="model-list" placeholder="gpt-4o-mini / claude-sonnet-5 / llama3.1:70b"></label>
-  <datalist id="model-list"></datalist>
-  <div class="row">
-    <button type="button" id="fetch-models-btn">Fetch available models</button>
-    <span id="fetch-models-status" class="muted small"></span>
-  </div>
-  <label>Base URL <span class="muted">(custom provider only, e.g. http://ai-node.lan:11434/v1)</span>
-    <input name="base_url" id="base-url-input" value="{{ provider.base_url }}"></label>
-  <label>API key <span class="muted">(stored encrypted; also used for "Fetch available models" above.
-      Leave as shown to keep it, clear it to remove it, type a new one to replace it.)</span>
-    <input name="api_key" id="api-key-input" type="password" autocomplete="off"
-      value="{{ '__SA_SECRET_UNCHANGED__' if provider.api_key else '' }}">
-    <input type="hidden" name="api_key_changed" id="api-key-changed" value="0"></label>
-  <div class="cols">
-    <label>Timeout (s) <input name="timeout_seconds" type="number" value="{{ provider.timeout_seconds }}"></label>
-    <label>Max tokens <input name="max_tokens" type="number" value="{{ provider.max_tokens }}"></label>
-  </div>
-
-  <h2>mTLS client certificate <span class="muted">(custom provider, optional)</span></h2>
-  <p class="muted">Present a client certificate when connecting to the custom provider.
-     The PFX file and its password are stored encrypted at rest; the decrypted key
-     exists only in memory during provider calls and is never shown again.</p>
-  <label class="row"><input type="checkbox" name="mtls_enabled"
-      {{ 'checked' if cfg.provider.mtls.enabled }}> <span>Enable mTLS</span></label>
-  {% if cfg.provider.mtls.pfx %}
-  <label class="row"><input type="checkbox" name="mtls_clear" id="mtls-clear">
-    <span>Remove stored client certificate + password</span></label>
-  <p class="muted small">A certificate is currently stored. To replace it: check the box above, Save,
-     then reload this page and upload the new file.</p>
-  {% else %}
-  <label>PFX / PKCS#12 file <span class="muted">(none stored)</span>
-    <input type="file" name="pfx" id="pfx-input" accept=".pfx,.p12"></label>
-  {% endif %}
-  <label>PFX password <span class="muted">(stored encrypted; leave as shown to keep it, clear it to
-      remove it, type a new one to replace it)</span>
-    <input type="password" name="pfx_password" id="pfx-password-input" autocomplete="off"
-      value="{{ '__SA_SECRET_UNCHANGED__' if provider.mtls.pfx_password else '' }}">
-    <input type="hidden" name="pfx_password_changed" id="pfx-password-changed" value="0"></label>
-  <label class="row"><input type="checkbox" name="skip_verify"
-      {{ 'checked' if cfg.provider.mtls.skip_verify }}>
-    <span>Skip server certificate verification <span class="warn">(insecure)</span></span></label>
-  <p class="muted small">Still presents the client certificate above for mTLS auth — this only
-     stops verifying the <em>server's</em> TLS chain. Use this only when the endpoint (or a proxy
-     in front of it) has a self-signed/internal-CA certificate and something in that path already
-     authenticates the client certificate itself. Without this, a self-signed server cert fails
-     with "unable to get local issuer certificate".</p>
-
-  {% if is_admin %}<button class="primary">Save</button>{% endif %}
-</form>
+<h1>LLM providers</h1>
+<p class="muted">The models that analyze incoming mail. Configure one, or several &mdash; for example
+   a local model and a cloud provider &mdash; and choose below how mail is divided between them.
+   If every enabled provider fails for a message, the AI rule on the
+   <a href="/settings/failure">Failure policy</a> page decides what happens to it.</p>
 
 <div class="card">
-  <h2>Test provider</h2>
-  <p class="muted">Checks connectivity, then runs a built-in sample phishing e-mail
-     through the full analysis pipeline (including enabled tools) and shows the
-     complete technical exchange.</p>
-  <button id="test-btn" class="primary">Run test</button>
-  <div id="test-result" hidden>
-    <div id="test-summary"></div>
-    <p><button type="button" id="test-toggle-raw" class="small">Show raw JSON</button></p>
-    <pre id="test-output" class="log" hidden></pre>
-  </div>
+  <table>
+    <thead><tr><th>#</th><th>Name</th><th>Provider / model</th><th>Status</th>
+      <th>Max at once</th><th></th></tr></thead>
+    <tbody>
+    {% for p in providers %}
+    <tr>
+      <td>{{ loop.index }}</td>
+      <td>{{ p.name }}</td>
+      <td class="mono">{{ p.label }}{% if p.type == 'custom' and p.base_url %}<br>
+        <span class="muted small">{{ p.base_url }}</span>{% endif %}</td>
+      <td>{% if p.enabled %}<span class="badge ok">enabled</span>
+          {% else %}<span class="badge muted">disabled</span>{% endif %}
+          {% if p.inflight %}<br><span class="muted small">{{ p.inflight }} running now</span>{% endif %}</td>
+      <td>{{ p.max_concurrent if p.max_concurrent else 'no limit' }}</td>
+      <td>
+        {% if is_admin %}
+        <div class="inline-form">
+          <a class="button" href="/settings/provider/edit?id={{ p.id }}">Edit / test</a>
+          <form method="post" action="/settings/provider/move">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <input type="hidden" name="id" value="{{ p.id }}">
+            <button name="direction" value="up" title="Higher priority" {{ 'disabled' if loop.first }}>&uarr;</button>
+            <button name="direction" value="down" title="Lower priority" {{ 'disabled' if loop.last }}>&darr;</button>
+          </form>
+          {% if providers|length > 1 %}
+          <form method="post" action="/settings/provider/delete">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <input type="hidden" name="id" value="{{ p.id }}">
+            <button class="danger" data-confirm="Delete provider &quot;{{ p.name }}&quot;? Its stored API key is removed too.">Delete</button>
+          </form>
+          {% endif %}
+        </div>
+        {% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% if is_admin %}<p><a class="button primary" href="/settings/provider/edit">Add provider</a></p>{% endif %}
 </div>
+
+<form method="post" action="/settings/provider/routing" class="card">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <h2>How mail is divided</h2>
+  {% if enabled_count < 2 %}
+  <p class="muted">Only one provider is enabled, so this has no effect yet.</p>
+  {% endif %}
+  <label class="row"><input type="radio" name="mode" value="failover"
+    {{ 'checked' if routing_mode == 'failover' }}>
+    <span><strong>Failover</strong> &mdash; every e-mail goes to provider #1. The next provider in
+      the list is used only when the one before it fails or times out.</span></label>
+  <label class="row"><input type="radio" name="mode" value="concurrent"
+    {{ 'checked' if routing_mode == 'concurrent' }}>
+    <span><strong>Share the load</strong> &mdash; e-mails are spread across all enabled providers,
+      each still analyzed by just one. A provider that has reached its "Max at once" is skipped
+      while others have room; if the chosen provider fails, the others are tried.</span></label>
+  <p class="muted small">Each e-mail has one overall time limit (AI settings &rarr; analysis
+     timeout). It is split between the providers that may be tried, so a provider that hangs
+     cannot use up the time its fallback needs.</p>
+  {% if is_admin %}<button class="primary">Save</button>{% endif %}
+</form>
 {% endblock %}
