@@ -20,6 +20,7 @@ from ..deliver import reinject
 from ..pipeline import failure
 from ..pipeline import headers as hdr
 from ..pipeline import sanitize
+from ..providers import pool
 from ..store import audit, quarantine, rawlog, tracelog
 from ..store import users as users_store
 from ..store.secrets import SecretsBox, redact
@@ -74,6 +75,9 @@ _HTML_ERROR_REDIRECT = {
     "/settings/ai": "/settings/ai",
     "/settings/failure": "/settings/failure",
     "/settings/provider": "/settings/provider",
+    "/settings/provider/delete": "/settings/provider",
+    "/settings/provider/move": "/settings/provider",
+    "/settings/provider/routing": "/settings/provider",
     "/settings/context": "/settings/context",
     "/settings/context/recipient": "/settings/context",
     "/settings/tools": "/settings/tools",
@@ -240,7 +244,7 @@ def create_app() -> FastAPI:
         cfg = SETTINGS.all()
         traces = tracelog.read_recent_summary(limit=10, tz_name=users_store.get_timezone(username))
         return render(request, "dashboard.html", username,
-                      cfg=cfg, provider_label=f"{cfg['provider']['type']}/{cfg['provider']['model']}",
+                      cfg=cfg, provider_label=pool.summary(cfg),
                       failure_policy={c: failure.resolve(cfg, c)
                                       for c in (*failure.CONTROLS, "all_down")},
                       users=users_store.all_users(), traces=traces)
@@ -303,19 +307,46 @@ def create_app() -> FastAPI:
         return RedirectResponse(_flash_url("/settings/ai", "saved", "Saved."), status_code=303)
 
     # ------------------------------------------------------ settings: provider
+    def _save_providers(providers: list[dict[str, Any]]) -> None:
+        """Persist the whole list. The first save on an upgraded install is what
+        moves the legacy single `provider` block into `providers`."""
+        SETTINGS.set("providers", providers)
+
     @app.get("/settings/provider", response_class=HTMLResponse)
     async def provider_page(request: Request):
         username = security.require_admin(request)
         cfg = SETTINGS.all()
+        providers = pool.list_providers(cfg)
         return render(request, "provider.html", username, cfg=cfg,
-                      provider=redact(cfg["provider"]))
+                      providers=[{**redact(p), "label": pool.label(p),
+                                  "inflight": pool.ROUTER.inflight(p["id"])} for p in providers],
+                      routing_mode=pool.routing_mode(cfg),
+                      enabled_count=sum(1 for p in providers if p["enabled"]))
+
+    @app.get("/settings/provider/edit", response_class=HTMLResponse)
+    async def provider_edit_page(request: Request, id: str = ""):
+        username = security.require_admin(request)
+        cfg = SETTINGS.all()
+        if id:
+            entry = pool.find(cfg, id)
+            if entry is None:
+                return RedirectResponse(
+                    _flash_url("/settings/provider", "error", "provider not found"), status_code=303)
+        else:
+            entry = pool.normalize({"id": "", "name": "", "type": "anthropic"})
+        return render(request, "provider_edit.html", username, cfg=cfg,
+                      provider=redact(entry), is_new=not id,
+                      routing_mode=pool.routing_mode(cfg))
 
     @app.post("/settings/provider")
     async def provider_save(request: Request, csrf: str = Form(...),
+                            id: str = Form(""), name: str = Form(""),
+                            enabled: str = Form("off"),
                             ptype: str = Form(...), model: str = Form(...),
                             base_url: str = Form(""), api_key: str = Form(""),
                             api_key_changed: str = Form("0"),
-                            timeout_seconds: int = Form(60), max_tokens: int = Form(1024),
+                            timeout_seconds: int = Form(60), max_tokens: str = Form(""),
+                            max_concurrent: int = Form(0),
                             mtls_enabled: str = Form("off"),
                             pfx: UploadFile | None = File(None),
                             pfx_password: str = Form(""),
@@ -324,36 +355,101 @@ def create_app() -> FastAPI:
                             mtls_clear: str = Form("")):
         username = security.require_admin(request)
         security.check_csrf(username, csrf)
-        if ptype not in ("openai", "anthropic", "custom"):
+        if ptype not in pool.TYPES:
             raise HTTPException(status_code=400, detail="bad provider type")
+        if ptype == "custom" and not base_url.strip():
+            raise HTTPException(status_code=400, detail="custom provider requires a base URL")
+        # Blank = automatic (see pool.effective_max_tokens).
+        max_tokens_value: int | None = None
+        if max_tokens.strip():
+            try:
+                max_tokens_value = max(64, min(128000, int(max_tokens.strip())))
+            except ValueError:
+                raise HTTPException(status_code=400, detail="max tokens must be a number or blank")
+
         box = _box()
-        values: dict[str, Any] = {
-            "provider.type": ptype,
-            "provider.model": model.strip(),
-            "provider.base_url": base_url.strip(),
-            "provider.timeout_seconds": max(5, min(600, timeout_seconds)),
-            "provider.max_tokens": max(64, min(32768, max_tokens)),
-            "provider.mtls.enabled": mtls_enabled == "on",
-            "provider.mtls.skip_verify": skip_verify == "on",
-        }
+        providers = pool.list_providers(SETTINGS.all())
+        entry = next((p for p in providers if p["id"] == id), None) if id else None
+        if id and entry is None:
+            raise HTTPException(status_code=400, detail="provider not found")
+        if entry is None:
+            entry = pool.normalize({"id": pool.new_id()})
+            providers.append(entry)
+
+        entry.update({
+            "name": name.strip()[:60],
+            "enabled": enabled == "on",
+            "type": ptype,
+            "model": model.strip(),
+            "base_url": base_url.strip(),
+            "timeout_seconds": max(5, min(600, timeout_seconds)),
+            "max_tokens": max_tokens_value,
+            "max_concurrent": max(0, min(64, max_concurrent)),
+        })
+        if not entry["name"]:
+            entry["name"] = pool.normalize({"type": ptype})["name"]
+        entry["mtls"]["enabled"] = mtls_enabled == "on"
+        entry["mtls"]["skip_verify"] = skip_verify == "on"
         if api_key_changed == "1":  # untouched (sentinel still present) -> keep existing
-            values["provider.api_key"] = box.encrypt(api_key.strip()) if api_key.strip() else None
+            entry["api_key"] = box.encrypt(api_key.strip()) if api_key.strip() else None
 
         if mtls_clear == "on":
-            values["provider.mtls.pfx"] = None
-            values["provider.mtls.pfx_password"] = None
-            values["provider.mtls.enabled"] = False
+            entry["mtls"].update({"pfx": None, "pfx_password": None, "enabled": False})
         else:
             if pfx is not None and pfx.filename:
                 data = await pfx.read()
                 if len(data) > 512 * 1024:
                     raise HTTPException(status_code=400, detail="PFX too large")
-                values["provider.mtls.pfx"] = box.encrypt(data)
+                entry["mtls"]["pfx"] = box.encrypt(data)
             if pfx_password_changed == "1":
-                values["provider.mtls.pfx_password"] = box.encrypt(pfx_password) if pfx_password else None
+                entry["mtls"]["pfx_password"] = box.encrypt(pfx_password) if pfx_password else None
 
-        changes = SETTINGS.update(values)
-        audit.record_changes(username, changes)
+        _save_providers(providers)
+        audit.record(username, "provider.save", {
+            "id": entry["id"], "name": entry["name"], "type": ptype, "model": entry["model"],
+            "enabled": entry["enabled"], "new": not id,
+            "api_key_changed": api_key_changed == "1"})
+        return RedirectResponse(_flash_url("/settings/provider", "saved", "Saved."), status_code=303)
+
+    @app.post("/settings/provider/delete")
+    async def provider_delete(request: Request, csrf: str = Form(...), id: str = Form(...)):
+        username = security.require_admin(request)
+        security.check_csrf(username, csrf)
+        providers = pool.list_providers(SETTINGS.all())
+        remaining = [p for p in providers if p["id"] != id]
+        if len(remaining) == len(providers):
+            raise HTTPException(status_code=400, detail="provider not found")
+        if not remaining:
+            raise HTTPException(status_code=400,
+                                detail="cannot delete the only provider; edit it instead")
+        _save_providers(remaining)
+        audit.record(username, "provider.delete", {"id": id})
+        return RedirectResponse(_flash_url("/settings/provider", "saved", "Deleted."), status_code=303)
+
+    @app.post("/settings/provider/move")
+    async def provider_move(request: Request, csrf: str = Form(...), id: str = Form(...),
+                            direction: str = Form(...)):
+        username = security.require_admin(request)
+        security.check_csrf(username, csrf)
+        providers = pool.list_providers(SETTINGS.all())
+        index = next((i for i, p in enumerate(providers) if p["id"] == id), None)
+        if index is None or direction not in ("up", "down"):
+            raise HTTPException(status_code=400, detail="bad move")
+        target = index - 1 if direction == "up" else index + 1
+        if 0 <= target < len(providers):
+            providers[index], providers[target] = providers[target], providers[index]
+            _save_providers(providers)
+            audit.record(username, "provider.move", {"id": id, "direction": direction})
+        return RedirectResponse("/settings/provider", status_code=303)
+
+    @app.post("/settings/provider/routing")
+    async def provider_routing_save(request: Request, csrf: str = Form(...),
+                                    mode: str = Form(...)):
+        username = security.require_admin(request)
+        security.check_csrf(username, csrf)
+        if mode not in pool.MODES:
+            raise HTTPException(status_code=400, detail="bad routing mode")
+        audit.record_changes(username, SETTINGS.update({"provider_routing.mode": mode}))
         return RedirectResponse(_flash_url("/settings/provider", "saved", "Saved."), status_code=303)
 
     # ------------------------------------------------- settings: failure policy
@@ -387,8 +483,13 @@ def create_app() -> FastAPI:
     async def provider_test(request: Request):
         username = security.require_admin(request)
         security.check_csrf_header(username, request)
-        audit.record(username, "provider.test", {})
-        return await run_provider_test()
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001 -- empty body = first enabled provider
+            body = {}
+        provider_id = str((body or {}).get("id") or "") or None
+        audit.record(username, "provider.test", {"id": provider_id})
+        return await run_provider_test(provider_id)
 
     @app.post("/api/provider/models")
     async def provider_models(request: Request):
@@ -413,7 +514,8 @@ def create_app() -> FastAPI:
                                 detail="base_url resolves to a private/internal address")
 
         box = _box()
-        saved = SETTINGS.all()["provider"]
+        # The provider being edited ("" while adding a new one: nothing stored yet).
+        saved = pool.find(SETTINGS.all(), str(body.get("id") or "")) or {}
         if not api_key:
             # Blank key in the (unsaved) form = use whatever is already stored --
             # but only when the form still points at the endpoint that key was

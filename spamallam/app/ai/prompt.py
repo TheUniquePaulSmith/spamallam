@@ -7,6 +7,8 @@ import json
 from email.utils import parseaddr
 from typing import Any
 
+from .untrusted import UNTRUSTED_DATA_GUARD, marker_preamble, new_nonce, wrap
+
 DEFAULT_SYSTEM_PROMPT = """You are SpamAllam, an autonomous e-mail security analyst embedded in the \
 inbound SMTP gateway of a small organization. Every message from the internet passes through you \
 before it reaches a human mailbox. Your verdict is enforced automatically: high-confidence \
@@ -119,6 +121,13 @@ def system_prompt(ai_cfg: dict[str, Any]) -> str:
     return custom or DEFAULT_SYSTEM_PROMPT
 
 
+def effective_system_prompt(ai_cfg: dict[str, Any]) -> str:
+    """What is actually sent to the provider: the (possibly customized) system
+    prompt plus the untrusted-data guard. The guard is appended here, in code,
+    so an admin-edited prompt cannot lose it."""
+    return system_prompt(ai_cfg).rstrip() + "\n\n" + UNTRUSTED_DATA_GUARD
+
+
 def _context_block(context_cfg: dict[str, Any], rcpt_tos: list[str]) -> str:
     parts: list[str] = []
     org = (context_cfg.get("organization") or "").strip()
@@ -139,14 +148,20 @@ def _context_block(context_cfg: dict[str, Any], rcpt_tos: list[str]) -> str:
     return "\n\n".join(parts)
 
 
-def build_user_message(summary: dict[str, Any], context_cfg: dict[str, Any]) -> str:
+def build_user_message(summary: dict[str, Any], context_cfg: dict[str, Any],
+                       nonce: str | None = None) -> str:
+    """The e-mail summary is attacker-controlled, so it is wrapped in UNTRUSTED
+    markers carrying the per-request ``nonce`` (see untrusted.py). The context
+    block is administrator-written and stays outside the markers."""
     ctx = _context_block(context_cfg, summary.get("rcpt_tos", []))
-    blocks = []
+    email_json = json.dumps(summary, indent=2, ensure_ascii=False)
+    nonce = nonce or new_nonce(email_json)
+    blocks = [marker_preamble(nonce)]
     if ctx:
         blocks.append("=== RECIPIENT / ORGANIZATION CONTEXT ===\n" + ctx)
     blocks.append(
         "=== E-MAIL TO CLASSIFY (URLs listed are NEVER to be fetched) ===\n"
-        + json.dumps(summary, indent=2, ensure_ascii=False)
+        + wrap("EMAIL", email_json, nonce)
     )
     return "\n\n".join(blocks)
 

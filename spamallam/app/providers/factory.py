@@ -16,6 +16,7 @@ from ..store.secrets import SecretsBox
 from .anthropic_provider import AnthropicProvider
 from .base import BaseProvider, ProviderSettings
 from .openai_provider import OpenAIProvider
+from .pool import effective_max_tokens, enabled_providers
 
 
 def build_mtls_context(box: SecretsBox, mtls_cfg: dict[str, Any]) -> ssl.SSLContext:
@@ -63,7 +64,17 @@ def build_mtls_context(box: SecretsBox, mtls_cfg: dict[str, Any]) -> ssl.SSLCont
 
 
 def load_provider(settings_all: dict[str, Any], box: SecretsBox) -> BaseProvider:
-    cfg = settings_all["provider"]
+    """The first enabled provider. Message analysis uses pool.ROUTER.order()
+    + build_provider() instead, so it can fail over; this is for callers that
+    just need "the" provider."""
+    active = enabled_providers(settings_all)
+    if not active:
+        raise ValueError("no LLM provider is enabled")
+    return build_provider(active[0], box)
+
+
+def build_provider(cfg: dict[str, Any], box: SecretsBox) -> BaseProvider:
+    """Instantiate one entry of pool.list_providers()."""
     ptype = (cfg.get("type") or "openai").lower()
 
     api_key = ""
@@ -80,7 +91,7 @@ def load_provider(settings_all: dict[str, Any], box: SecretsBox) -> BaseProvider
         api_key=api_key,
         base_url=cfg.get("base_url") or "",
         timeout_seconds=float(cfg.get("timeout_seconds") or 60),
-        max_tokens=int(cfg.get("max_tokens") or 1024),
+        max_tokens=effective_max_tokens(cfg),
         ssl_context=ssl_ctx,
     )
 

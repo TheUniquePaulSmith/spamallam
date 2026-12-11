@@ -13,6 +13,8 @@ import re
 from email.message import EmailMessage
 from typing import Any
 
+from .untrusted import injection_indicators
+
 MAX_BODY_CHARS = 6000
 MAX_URLS = 30
 MAX_RECEIVED = 4
@@ -95,4 +97,10 @@ def summarize(raw: bytes, envelope_from: str, rcpt_tos: list[str], client: dict[
         "body_truncated": len(body) > MAX_BODY_CHARS,
         "urls_in_body": urls,
         "attachments": attachments,
+        # Scanned over the FULL body (not just the truncated excerpt) and the
+        # headers a sender controls. A signal for the model, not a verdict.
+        "injection_indicators": injection_indicators(
+            body, msg.get("Subject", ""), msg.get("From", ""), msg.get("Reply-To", ""),
+            *[a["filename"] for a in attachments],
+        ),
     }

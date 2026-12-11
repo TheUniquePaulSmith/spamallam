@@ -152,6 +152,31 @@ if (mtlsClearCheckbox && pfxPasswordInputEl) {
   syncPfxPasswordDisabled();
 }
 
+/* ---- provider: "Max tokens" is an Advanced setting for OpenAI/Claude, a normal
+   field for custom (OpenAI-compatible) endpoints. One input, moved between the
+   two places when the provider type changes. Without JS it simply stays in the
+   main form. ---- */
+const ptypeSelect = document.getElementById("ptype");
+const maxTokensField = document.getElementById("max-tokens-field");
+const providerAdvanced = document.getElementById("provider-advanced");
+if (ptypeSelect && maxTokensField && providerAdvanced) {
+  const mainFields = document.getElementById("provider-main-fields");
+  const advancedFields = document.getElementById("provider-advanced-fields");
+  const hint = document.getElementById("max-tokens-hint");
+  const input = maxTokensField.querySelector("input");
+  const placeMaxTokens = () => {
+    const custom = ptypeSelect.value === "custom";
+    (custom ? mainFields : advancedFields).appendChild(maxTokensField);
+    providerAdvanced.hidden = custom;
+    hint.textContent = custom ? "(blank = 1024)" : "(blank = automatic)";
+    input.placeholder = custom ? "1024" : "automatic";
+  };
+  ptypeSelect.addEventListener("change", placeMaxTokens);
+  placeMaxTokens();
+  // A hosted provider with an explicit cap: open Advanced so it is not hidden.
+  if (ptypeSelect.value !== "custom" && input.value) providerAdvanced.open = true;
+}
+
 /* ---- provider: fetch available models ---- */
 const fetchModelsBtn = document.getElementById("fetch-models-btn");
 if (fetchModelsBtn) {
@@ -165,7 +190,8 @@ if (fetchModelsBtn) {
     status.textContent = "Fetching…";
     setButtonBusy(fetchModelsBtn, true, "Fetching…");
     try {
-      const { models } = await postJSON("/api/provider/models", { ptype, base_url, api_key });
+      const id = document.getElementById("provider-id")?.value || "";
+      const { models } = await postJSON("/api/provider/models", { id, ptype, base_url, api_key });
       datalist.innerHTML = "";
       for (const m of models) {
         const opt = document.createElement("option");
@@ -321,7 +347,7 @@ if (testBtn) {
     out.textContent = "";
     setButtonBusy(testBtn, true, "Running test…");
     try {
-      const result = await postJSON("/api/provider/test");
+      const result = await postJSON("/api/provider/test", { id: testBtn.dataset.providerId || "" });
       summary.innerHTML = renderProviderTest(result);
       out.textContent = JSON.stringify(result, null, 2);
     } catch (err) {

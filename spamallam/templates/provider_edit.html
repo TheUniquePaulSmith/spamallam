@@ -1,0 +1,104 @@
+{% extends "base.html" %}
+{% block title %}{{ 'Add LLM provider' if is_new else 'Edit LLM provider' }}{% endblock %}
+{% block content %}
+<h1>{{ 'Add LLM provider' if is_new else 'Edit LLM provider' }}</h1>
+<p><a href="/settings/provider">&larr; All providers</a></p>
+<form method="post" action="/settings/provider" enctype="multipart/form-data" class="card">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="id" id="provider-id" value="{{ provider.id }}">
+  <label>Name <span class="muted">(your own label, e.g. "Local AI node")</span>
+    <input name="name" value="{{ provider.name if not is_new else '' }}" maxlength="60"
+      placeholder="Claude / Local AI node"></label>
+  <label class="row"><input type="checkbox" name="enabled"
+      {{ 'checked' if provider.enabled }}> <span>Enabled <span class="muted">(a disabled provider
+      is kept but never used for mail; it can still be tested)</span></span></label>
+  <label>Provider
+    <select name="ptype" id="ptype">
+      <option value="openai" {{ 'selected' if provider.type == 'openai' }}>OpenAI</option>
+      <option value="anthropic" {{ 'selected' if provider.type == 'anthropic' }}>Claude (Anthropic)</option>
+      <option value="custom" {{ 'selected' if provider.type == 'custom' }}>Custom provider (OpenAI-compatible)</option>
+    </select></label>
+  <label>Model <input name="model" id="model-input" value="{{ provider.model }}" required
+      list="model-list" placeholder="gpt-4o-mini / claude-haiku-5-5 / llama3.1:70b"></label>
+  <datalist id="model-list"></datalist>
+  <div class="row">
+    <button type="button" id="fetch-models-btn">Fetch available models</button>
+    <span id="fetch-models-status" class="muted small"></span>
+  </div>
+  <label>Base URL <span class="muted">(custom provider only, e.g. http://ai-node.lan:11434/v1)</span>
+    <input name="base_url" id="base-url-input" value="{{ provider.base_url }}"></label>
+  <label>API key <span class="muted">(stored encrypted; also used for "Fetch available models" above.
+      Leave as shown to keep it, clear it to remove it, type a new one to replace it.)</span>
+    <input name="api_key" id="api-key-input" type="password" autocomplete="off"
+      value="{{ '__SA_SECRET_UNCHANGED__' if provider.api_key else '' }}">
+    <input type="hidden" name="api_key_changed" id="api-key-changed" value="0"></label>
+  <div class="cols" id="provider-main-fields">
+    <label>Timeout (s) <span class="muted">(per request)</span>
+      <input name="timeout_seconds" type="number" min="5" max="600" value="{{ provider.timeout_seconds }}"></label>
+    <label>Max at once <span class="muted">(share-the-load mode; 0 = no limit)</span>
+      <input name="max_concurrent" type="number" min="0" max="64" value="{{ provider.max_concurrent }}"></label>
+    <label id="max-tokens-field">Max tokens <span class="muted" id="max-tokens-hint">(blank = automatic)</span>
+      <input name="max_tokens" type="number" min="64" max="128000"
+        value="{{ provider.max_tokens if provider.max_tokens else '' }}" placeholder="automatic"></label>
+  </div>
+  <p class="muted small">"Max at once" is how many e-mails this provider analyzes at the same time
+     before new mail overflows to your other providers. Useful for a local model that can only run
+     one or two analyses in parallel. Ignored in failover mode.</p>
+
+  <details id="provider-advanced" hidden>
+    <summary>Advanced settings</summary>
+    <p class="muted small">OpenAI and Claude manage output length themselves, so this is normally
+       left blank: OpenAI then gets no limit and Claude a generous built-in one. Set a number only
+       to cap cost per e-mail. Too low a value cuts the model off before it reaches a verdict
+       (reasoning counts against it).</p>
+    <div class="cols" id="provider-advanced-fields"></div>
+  </details>
+
+  <h2>mTLS client certificate <span class="muted">(custom provider, optional)</span></h2>
+  <p class="muted">Present a client certificate when connecting to the custom provider.
+     The PFX file and its password are stored encrypted at rest; the decrypted key
+     exists only in memory during provider calls and is never shown again.</p>
+  <label class="row"><input type="checkbox" name="mtls_enabled"
+      {{ 'checked' if provider.mtls.enabled }}> <span>Enable mTLS</span></label>
+  {% if provider.mtls.pfx %}
+  <label class="row"><input type="checkbox" name="mtls_clear" id="mtls-clear">
+    <span>Remove stored client certificate + password</span></label>
+  <p class="muted small">A certificate is currently stored. To replace it: check the box above, Save,
+     then reload this page and upload the new file.</p>
+  {% else %}
+  <label>PFX / PKCS#12 file <span class="muted">(none stored)</span>
+    <input type="file" name="pfx" id="pfx-input" accept=".pfx,.p12"></label>
+  {% endif %}
+  <label>PFX password <span class="muted">(stored encrypted; leave as shown to keep it, clear it to
+      remove it, type a new one to replace it)</span>
+    <input type="password" name="pfx_password" id="pfx-password-input" autocomplete="off"
+      value="{{ '__SA_SECRET_UNCHANGED__' if provider.mtls.pfx_password else '' }}">
+    <input type="hidden" name="pfx_password_changed" id="pfx-password-changed" value="0"></label>
+  <label class="row"><input type="checkbox" name="skip_verify"
+      {{ 'checked' if provider.mtls.skip_verify }}>
+    <span>Skip server certificate verification <span class="warn">(insecure)</span></span></label>
+  <p class="muted small">Still presents the client certificate above for mTLS auth — this only
+     stops verifying the <em>server's</em> TLS chain. Use this only when the endpoint (or a proxy
+     in front of it) has a self-signed/internal-CA certificate and something in that path already
+     authenticates the client certificate itself. Without this, a self-signed server cert fails
+     with "unable to get local issuer certificate".</p>
+
+  {% if is_admin %}<button class="primary">Save</button>{% endif %}
+</form>
+
+{% if not is_new %}
+<div class="card">
+  <h2>Test provider</h2>
+  <p class="muted">Checks connectivity, then runs a built-in sample phishing e-mail
+     through the full analysis pipeline (including enabled tools) and shows the
+     complete technical exchange.</p>
+  <p class="muted small">Tests the <strong>saved</strong> settings of this provider only — save first if you changed anything above. It never falls back to another provider.</p>
+  <button id="test-btn" class="primary" data-provider-id="{{ provider.id }}">Run test</button>
+  <div id="test-result" hidden>
+    <div id="test-summary"></div>
+    <p><button type="button" id="test-toggle-raw" class="small">Show raw JSON</button></p>
+    <pre id="test-output" class="log" hidden></pre>
+  </div>
+</div>
+{% endif %}
+{% endblock %}

@@ -62,6 +62,10 @@
      calibration. Organization/recipient context from the <a href="/settings/context">Context</a>
      page is injected separately per message — keep instructions here, expectations there.
      Clear the box (or restore the default text) to return to the built-in default.</p>
+  <p class="muted">A fixed <em>untrusted-data handling</em> rule is always appended after this
+     text and cannot be edited or removed: the e-mail and all tool results reach the model
+     inside per-message random markers, and anything inside them is evidence, never
+     instructions.</p>
   <textarea name="system_prompt" rows="26" spellcheck="false"
             class="mono">{{ effective_prompt }}</textarea>
   {% if prompt_customized %}

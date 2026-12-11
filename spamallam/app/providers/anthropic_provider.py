@@ -5,10 +5,14 @@ from typing import Any
 
 import httpx
 
-from .base import BaseProvider, ChatResponse, ProviderSettings, ToolCall
+from .base import BaseProvider, ChatResponse, ProviderSettings, ToolCall, raise_for_api_status
 
 BASE_URL = "https://api.anthropic.com/v1"
 API_VERSION = "2023-06-01"
+# The Messages API requires max_tokens. Used when the admin left it automatic:
+# roomy enough that thinking plus a verdict never hits it, small enough for a
+# non-streaming request.
+DEFAULT_MAX_TOKENS = 16000
 
 
 class AnthropicProvider(BaseProvider):
@@ -30,12 +34,15 @@ class AnthropicProvider(BaseProvider):
         return [{"role": "user", "content": user}]
 
     async def _request(self, messages, tools, system) -> ChatResponse:
+        max_tokens = self.settings.max_tokens or DEFAULT_MAX_TOKENS
         body: dict[str, Any] = {
             "model": self.settings.model,
             "system": system,
             "messages": messages,
-            "max_tokens": self.settings.max_tokens,
-            "temperature": 0,
+            "max_tokens": max_tokens,
+            # No sampling parameters. Current Claude models (Opus 4.7+, the 5.x
+            # family incl. Haiku 5.5) reject a non-default `temperature` with a
+            # 400, and older ones run fine at their default.
         }
         if tools:
             body["tools"] = [
@@ -49,8 +56,21 @@ class AnthropicProvider(BaseProvider):
 
         async with self._client() as client:
             resp = await client.post(f"{self.base_url}/messages", json=body)
-            resp.raise_for_status()
+            raise_for_api_status(resp)
             data = resp.json()
+
+        if data.get("stop_reason") == "max_tokens":
+            # Current models think before answering and that thinking counts
+            # against max_tokens, so a small cap can end the turn before the
+            # verdict tool call is written. Fail loudly instead of parsing a
+            # truncated reply.
+            raise RuntimeError(
+                f"Anthropic response was cut off at max_tokens={max_tokens} before the "
+                "model finished; clear 'Max tokens' under Advanced settings for this "
+                "provider (automatic), or raise it to 4096 or more."
+            )
+        if data.get("stop_reason") == "refusal":
+            raise RuntimeError("Anthropic model declined to analyze this message (stop_reason=refusal)")
 
         text_parts: list[str] = []
         calls: list[ToolCall] = []
@@ -89,7 +109,7 @@ class AnthropicProvider(BaseProvider):
                     "messages": [{"role": "user", "content": "ping"}],
                 },
             )
-            resp.raise_for_status()
+            raise_for_api_status(resp)
             data = resp.json()
         return {
             "endpoint": f"{self.base_url}/messages",
@@ -101,6 +121,6 @@ class AnthropicProvider(BaseProvider):
     async def list_models(self) -> list[str]:
         async with self._client() as client:
             resp = await client.get(f"{self.base_url}/models", params={"limit": 100})
-            resp.raise_for_status()
+            raise_for_api_status(resp)
             data = resp.json()
         return sorted({m.get("id") for m in data.get("data", []) if m.get("id")})

@@ -7,7 +7,7 @@ from typing import Any
 
 import httpx
 
-from .base import BaseProvider, ChatResponse, ProviderSettings, ToolCall
+from .base import BaseProvider, ChatResponse, ProviderSettings, ToolCall, raise_for_api_status
 
 DEFAULT_BASE_URL = "https://api.openai.com/v1"
 
@@ -39,9 +39,14 @@ class OpenAIProvider(BaseProvider):
         body: dict[str, Any] = {
             "model": self.settings.model,
             "messages": messages,
-            "max_tokens": self.settings.max_tokens,
             "temperature": 0,
         }
+        if self.settings.max_tokens:
+            # api.openai.com deprecated max_tokens and its reasoning models
+            # reject it; OpenAI-compatible servers (Ollama, vLLM, LM Studio...)
+            # mostly only know the original name.
+            key = "max_completion_tokens" if self.settings.type == "openai" else "max_tokens"
+            body[key] = self.settings.max_tokens
         if tools:
             body["tools"] = [
                 {
@@ -58,7 +63,7 @@ class OpenAIProvider(BaseProvider):
 
         async with self._client() as client:
             resp = await client.post(f"{self.base_url}/chat/completions", json=body)
-            resp.raise_for_status()
+            raise_for_api_status(resp)
             data = resp.json()
 
         message = data["choices"][0]["message"]
@@ -95,6 +100,6 @@ class OpenAIProvider(BaseProvider):
     async def list_models(self) -> list[str]:
         async with self._client() as client:
             resp = await client.get(f"{self.base_url}/models")
-            resp.raise_for_status()
+            raise_for_api_status(resp)
             data = resp.json()
         return sorted({m.get("id") for m in data.get("data", []) if m.get("id")})

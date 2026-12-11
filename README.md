@@ -37,8 +37,12 @@ delivered carrying verdict headers (`X-Spam-Flag`, `X-Spam-Status`,
   plus-addressing support. Reached via its own macvlan LAN IP rather than
   docker port-publish NAT, so `mynetworks` always sees genuine client source
   IPs — no NAT-rewrite path to accidentally trust an internet sender as local.
-- **spamallam AI filter** — pluggable LLM provider (OpenAI, Claude, or a custom
-  OpenAI-compatible endpoint incl. optional **mTLS client-certificate auth**),
+- **spamallam AI filter** — pluggable LLM providers (OpenAI, Claude, or a custom
+  OpenAI-compatible endpoint incl. optional **mTLS client-certificate auth**).
+  Configure **several at once** — e.g. a local model plus a cloud provider — as
+  ordered **failover**, or to **share the load** (each e-mail still goes to one
+  provider; a per-provider "max at once" lets a local model take what it can
+  and overflow the rest),
   organization/recipient context so *expected* bulk mail is HAM and
   spear-phishing stands out, and evidence-gathering **tool calling**:
   GeoIP/rDNS, RIR (ARIN/RIPE/APNIC/…) ownership correlation of sender IPs and
@@ -83,8 +87,8 @@ Then:
    `MACVLAN_*`/`POSTFIX_MACVLAN_IP` in `.env.example`.
 2. **Enroll the first admin**: `docker logs spamallam-app` prints a one-time
    `https://<host>:8443/setup?token=…` link — open it and register a passkey.
-3. In the admin UI: configure the **LLM provider** (use *Test* to see a full
-   sample-analysis trace), write your **context**, enable **tools**, then flip
+3. In the admin UI: configure one or more **LLM providers** (use *Test* on a
+   provider to see a full sample-analysis trace), write your **context**, enable **tools**, then flip
    **AI analysis** on.
 4. Point your MX at `MAIL_HOSTNAME` and make sure its rDNS/PTR matches.
 
