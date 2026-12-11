@@ -218,7 +218,9 @@ function verdictBadgeClass(v) {
   return ""; // SKIPPED, ERROR, unknown — neutral, not alarming (full-pipeline-only states)
 }
 
-function renderTestEvent(ev, i) {
+// isFinalRspamd: this event is the last rspamd run of the trace, i.e. the one
+// the rspamd symbols table shows (only meaningful for "rspamd" events).
+function renderTestEvent(ev, i, isFinalRspamd) {
   const kind = ev.kind;
   let summary = `#${i} ${kind}`;
   let body = "";
@@ -242,7 +244,20 @@ function renderTestEvent(ev, i) {
            `<p><strong>Result</strong></p><pre class="log">${escapeHtml(JSON.stringify(ev.result, null, 2))}</pre>`;
   } else if (kind === "rspamd") {
     const nsym = ev.symbols ? Object.keys(ev.symbols).length : 0;
-    summary += ` — action: ${ev.action}, score: ${ev.score} (${nsym} symbol(s) — see the rspamd symbols table above)`;
+    summary += ` — action: ${ev.action}, score: ${ev.score} (${nsym} symbol(s)`;
+    if (isFinalRspamd) {
+      summary += " — see the rspamd symbols table above)";
+    } else {
+      // Not the pass the table shows, so its symbols have to be readable here.
+      summary += " — earlier pass, expand for its symbols)";
+      const lines = Object.entries(ev.symbols || {})
+        .map(([name, score]) => [name, Number(score) || 0])
+        .sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]))
+        .map(([name, score]) => `${score.toFixed(2).padStart(6)}  ${name}`);
+      body = `<p class="muted small">An earlier rspamd pass, superseded by a later run. The decision is
+                based on the final run, not this one.</p>` +
+             `<pre class="log">${escapeHtml(lines.join("\n") || "(no symbols fired)")}</pre>`;
+    }
   } else if (kind === "rspamd_error" || kind === "ai_error") {
     summary += `: ${ev.error || ""}`;
   } else if (kind === "ai_skipped") {
@@ -258,7 +273,8 @@ function renderTestEvent(ev, i) {
   return `<details class="card trace"><summary>${escapeHtml(summary)}</summary>${body}</details>`;
 }
 
-function renderSymbolsTable(symbols) {
+// `note` is optional plain text shown above the table (escaped here).
+function renderSymbolsTable(symbols, note) {
   const rows = Object.entries(symbols || {})
     .map(([name, score]) => {
       const ref = (typeof RSPAMD_SYMBOLS !== "undefined" && RSPAMD_SYMBOLS[name]) || null;
@@ -276,6 +292,7 @@ function renderSymbolsTable(symbols) {
     <p class="muted small">Sorted by impact (largest |score| first). Positive scores push toward spam/reject,
        negative scores push toward ham. Descriptions and modules come from rspamd's default configuration and
        may not reflect local score overrides in this deployment.</p>
+    ${note ? `<p class="muted small">${escapeHtml(note)}</p>` : ""}
     <table>
       <tr><th>Symbol</th><th>Module</th><th>Score</th><th>Meaning</th></tr>
       ${trs || '<tr><td colspan="4" class="muted">no symbols fired</td></tr>'}
@@ -411,15 +428,25 @@ function renderMessageTest(result) {
        greylist &ge; 4, add header (tag as spam) &ge; 6, reject &ge; 15.</p>
   </div>`);
 
-  const rspamdEvent = (result.events || []).find((e) => e.kind === "rspamd");
-  if (rspamdEvent && rspamdEvent.symbols) {
-    parts.push(renderSymbolsTable(rspamdEvent.symbols));
+  // rspamd can run more than once per message: the whitelist-authentication
+  // pre-pass scores it before the signed X-SpamAllam-* headers exist, so that
+  // pass can never carry a SPAMALLAM_* symbol. The decision is always based on
+  // the LAST run, so that is the one the table has to show -- and if the last
+  // run failed, an earlier pass's symbols must not stand in for it.
+  const events = result.events || [];
+  const rspamdRuns = events.filter((e) => e.kind === "rspamd" || e.kind === "rspamd_error");
+  const finalRun = rspamdRuns[rspamdRuns.length - 1];
+  if (finalRun && finalRun.kind === "rspamd" && finalRun.symbols) {
+    const note = rspamdRuns.length > 1
+      ? `rspamd ran ${rspamdRuns.length} times on this message. This is the final pass, the one the ` +
+        "decision is based on; earlier passes are in the technical trace below."
+      : "";
+    parts.push(renderSymbolsTable(finalRun.symbols, note));
   }
 
-  const events = result.events || [];
   if (events.length) {
     parts.push("<h3>Full technical trace</h3>");
-    events.forEach((ev, i) => parts.push(renderTestEvent(ev, i)));
+    events.forEach((ev, i) => parts.push(renderTestEvent(ev, i, ev === finalRun)));
   }
 
   return parts.join("\n");
