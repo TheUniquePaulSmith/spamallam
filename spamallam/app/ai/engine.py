@@ -22,6 +22,29 @@ from .untrusted import new_nonce, wrap
 _JSON_RE = re.compile(r"\{.*\}", re.DOTALL)
 _VALID_VERDICTS = {"HAM", "SPAM", "PHISHING", "MALICIOUS"}
 _MAX_LABELS = 3
+_MAX_CATEGORY_CHARS = 120
+# The verdict tool asks for "one or two sentences", but models routinely write a
+# short paragraph (600-900 characters), and the old 500 cut those mid-sentence
+# everywhere the reason is shown. This is a bound on untrusted model output, not
+# a style rule, so it sits well above what a real answer needs. The
+# X-SpamAllam-Reason header keeps its own, shorter limit (headers._fold).
+_MAX_REASON_CHARS = 2000
+_CLIP_MARK = "..."
+
+
+def _clip_reason(text: str, limit: int = _MAX_REASON_CHARS) -> str:
+    """Bound a model-written reason without cutting a word in half, and mark the
+    cut so a clipped reason never reads as if the model stopped mid-thought."""
+    text = text.strip()
+    if len(text) <= limit:
+        return text
+    cut = text[: limit - len(_CLIP_MARK)]
+    # Back up to the last word break, unless that would throw away a lot (one
+    # huge unbroken token) -- then a hard cut is the lesser evil.
+    brk = cut.rfind(" ")
+    if brk >= len(cut) * 0.8:
+        cut = cut[:brk]
+    return cut.rstrip(" ,;:-") + _CLIP_MARK
 
 
 def build_verdict_tool(classification_cfg: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
@@ -73,8 +96,8 @@ def parse_verdict(text: str, model_label: str, tools_used: list[str],
     return SpamallamVerdict(
         verdict=verdict,
         confidence=confidence,
-        category=str(data.get("category", ""))[:120],
-        reason=str(data.get("reason", ""))[:500],
+        category=str(data.get("category", ""))[:_MAX_CATEGORY_CHARS],
+        reason=_clip_reason(str(data.get("reason", ""))),
         model=model_label,
         tools_used=tools_used,
         labels=labels,

@@ -46,6 +46,34 @@ def test_parse_verdict():
     assert v.tools_used == ["dns_verify"]
 
 
+def _verdict_json(reason: str) -> str:
+    import json
+    return json.dumps({"verdict": "HAM", "confidence": 0.85, "category": "personal", "reason": reason})
+
+
+def test_parse_verdict_keeps_a_paragraph_length_reason_whole():
+    # Models write a short paragraph despite being asked for two sentences; the
+    # old 500-character cut ended these mid-sentence in the Test page and Logs.
+    reason = " ".join(["The connecting host matches the sender's own infrastructure."] * 14)
+    assert 800 < len(reason) < 2000
+    v = parse_verdict(_verdict_json(reason), "p/m", [])
+    assert v.reason == reason
+
+
+def test_parse_verdict_clips_an_oversized_reason_at_a_word_break():
+    reason = " ".join(["evidence"] * 600)  # 5399 chars
+    v = parse_verdict(_verdict_json(reason), "p/m", [])
+    assert len(v.reason) <= 2000
+    assert v.reason.endswith("evidence...")   # whole word, then the cut marker
+    assert len(v.reason) > 1900               # and not clipped far short of the bound
+
+
+def test_parse_verdict_hard_cuts_an_unbroken_oversized_reason():
+    v = parse_verdict(_verdict_json("x" * 5000), "p/m", [])
+    assert len(v.reason) == 2000
+    assert v.reason.endswith("...")
+
+
 def test_shared_provider_matching():
     assert providers_db.match_hostname("o1.ptr123.sendgrid.net")["provider"] == "sendgrid"
     assert providers_db.match_hostname("mail.random-vps.example") is None
